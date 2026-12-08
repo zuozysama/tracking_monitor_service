@@ -15,6 +15,8 @@ services:
       DDS_CONFIG_PATH: "config/dds_settings.yaml"
       FFMPEG_BIN: "ffmpeg"
       MEDIA_OUTPUT_DIR: "/app/media"
-      MEDIA_RTSP_URL: "rtsp://admin:1qaz2wsx,.@172.16.10.114:544/Streaming/Chanals/101"
+      MEDIA_FRONT_RTSP_URL: "${MEDIA_FRONT_RTSP_URL:-}"
+      MEDIA_REAR_RTSP_URL: "${MEDIA_REAR_RTSP_URL:-}"
+      MEDIA_RTSP_URL: "${MEDIA_RTSP_URL:-}"
     volumes:
-      - ./artifacts/media:/app/media
+      - "${MEDIA_HOST_OUTPUT_DIR:-./artifacts/media}:/app/media"

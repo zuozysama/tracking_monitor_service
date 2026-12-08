@@ -1677,8 +1677,8 @@ def generate_simple_patrol_waypoints(
                     start_point = ownship_point
             elif pattern == "lawnmower":
                 # === Outside-area lawnmower ===
-                # Choose the endpoint (first or last point of any candidate
-                # path) that is closest to the ownship, and start there.
+                # Keep the coverage path starting at the endpoint nearest the ownship.
+                # A polygon entry waypoint can precede that coverage endpoint.
                 best_path: Optional[List[_LocalPoint]] = None
                 best_dist = float("inf")
                 for path in prepared_candidate_paths:
@@ -1696,7 +1696,10 @@ def generate_simple_patrol_waypoints(
                         best_path = list(reversed(path))
                 if best_path is not None:
                     selected_path = best_path
-                    start_point = None  # path starts at nearest endpoint directly
+                    if not original_area_was_circle:
+                        start_point = _build_polygon_entry_point(
+                            local_polygon, ref_lon, ref_lat, ownship_point
+                        )
                 else:
                     selected_path = []
                     start_point = None
@@ -1816,15 +1819,15 @@ def generate_simple_patrol_waypoints(
     if start_point is None:
         return geo_waypoints
 
-    # When the vessel is outside, prepend the entry polygon vertex as the
-    # first waypoint (hard requirement: go to polygon vertex first, then
-    # to the nearest path point on the concentric route).
+    # When the vessel is outside, visit the entry point before the coverage path.
     if ownship_local is not None and not _point_in_polygon((ownship_local.x, ownship_local.y), polygon_xy):
         start_waypoint = PatrolWaypoint(
             longitude=start_point.longitude,
             latitude=start_point.latitude,
             expected_speed=expected_speed,
         )
+        if pattern == "lawnmower" and geo_waypoints and geo_waypoints[0] == start_waypoint:
+            return geo_waypoints
         return [start_waypoint, *geo_waypoints]
 
     return _prepend_start_waypoint(geo_waypoints, start_point, expected_speed)

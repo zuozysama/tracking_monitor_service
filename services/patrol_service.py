@@ -1,5 +1,8 @@
-from domain.enums import TaskStatus
-from domain.models import GeoPoint, TaskContext, PatrolPlanOutput
+from threading import Lock
+from typing import Optional
+
+from domain.enums import TaskStatus, TaskType
+from domain.models import GeoPoint, OwnShipState, PatrolPlanOutput, PatrolWaypoint, TaskContext
 from store.task_store import task_store
 from store.situation_store import situation_store
 from utils.time_utils import utc_now
@@ -23,6 +26,44 @@ def _waypoints_signature(waypoints: list) -> str:
 
 
 class PatrolService:
+    def __init__(self) -> None:
+        self._search_route_lock = Lock()
+
+    @staticmethod
+    def _generate_waypoints(
+        task: TaskContext, ownship: Optional[OwnShipState], pattern: str,
+    ) -> list[PatrolWaypoint]:
+        ownship_point = None
+        ownship_heading_deg = None
+        if ownship is not None:
+            ownship_point = GeoPoint(longitude=ownship.longitude, latitude=ownship.latitude)
+            ownship_heading_deg = ownship.heading
+
+        scan_radius = get_patrol_scan_radius_m()
+        return generate_simple_patrol_waypoints(
+            task_area=task.task_area,
+            expected_speed=task.expected_speed or 0.0,
+            num_passes=get_patrol_num_passes(),
+            ownship_point=ownship_point,
+            ownship_heading_deg=ownship_heading_deg,
+            scan_radius_m=scan_radius,
+            boundary_clearance_m=get_patrol_boundary_clearance_m(),
+            pattern=pattern,
+            max_step_m=scan_radius * 4.0 if scan_radius is not None else None,
+        )
+
+    def _plan_at_search_start(self, task: TaskContext, pattern: str) -> Optional[list[PatrolWaypoint]]:
+        # The API and scheduler can tick the same task concurrently. Keep the
+        # first execution route so retries and later ticks use the same points.
+        with self._search_route_lock:
+            if task.patrol_waypoints:
+                return task.patrol_waypoints
+            ownship = situation_store.get_ownship()
+            if ownship is None:
+                return None
+            task.patrol_waypoints = self._generate_waypoints(task, ownship, pattern)
+            return task.patrol_waypoints
+
     def refresh_result(self, task: TaskContext) -> None:
         if task.status not in {TaskStatus.RUNNING, TaskStatus.WAITING_TARGET}:
             return
@@ -34,33 +75,23 @@ class PatrolService:
             return
 
         point_generation_start_time = utc_now()
-        if task.confirmed_preplan_route:
+        pattern = (task.patrol_pattern or "lawnmower").lower()
+        plan_at_search_start = (
+            task.task_type in {TaskType.PATROL, TaskType.ESCORT}
+            and task.task_area.area_type == "polygon"
+            and pattern in {"lawnmower", "concentric"}
+        )
+        if plan_at_search_start:
+            waypoints = self._plan_at_search_start(task, pattern)
+            if not waypoints:
+                return
+            point_type = "search_start_patrol_waypoints"
+        elif task.confirmed_preplan_route:
             waypoints = [waypoint.model_copy(deep=True) for waypoint in task.confirmed_preplan_route]
             point_type = "confirmed_preplan_patrol_waypoints"
         else:
             ownship = situation_store.get_ownship()
-            ownship_point = None
-            ownship_heading_deg = None
-            if ownship is not None:
-                ownship_point = GeoPoint(longitude=ownship.longitude, latitude=ownship.latitude)
-                ownship_heading_deg = ownship.heading
-
-            expected_speed = task.expected_speed or 0.0
-            scan_radius = get_patrol_scan_radius_m()
-            # densify step scales with scan radius so waypoints are dense
-            # enough for smooth traversal regardless of sensor coverage.
-            max_step = scan_radius * 4.0 if scan_radius is not None else None
-            waypoints = generate_simple_patrol_waypoints(
-                task_area=task.task_area,
-                expected_speed=expected_speed,
-                num_passes=get_patrol_num_passes(),
-                ownship_point=ownship_point,
-                ownship_heading_deg=ownship_heading_deg,
-                scan_radius_m=scan_radius,
-                boundary_clearance_m=get_patrol_boundary_clearance_m(),
-                pattern=(task.patrol_pattern or "lawnmower").lower(),
-                max_step_m=max_step,
-            )
+            waypoints = self._generate_waypoints(task, ownship, pattern)
             point_type = "patrol_waypoints"
 
         point_generated_time = utc_now()

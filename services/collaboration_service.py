@@ -1,5 +1,5 @@
 import json
-from datetime import datetime, timedelta
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from threading import RLock
 from typing import Optional, Union
@@ -72,6 +72,7 @@ def _heading_diff_deg(a: float, b: float) -> float:
 class CollaborationService:
     _AUTONOMY_RETRY_INTERVAL_SEC = 2
     _AUTONOMY_RETRY_MAX_ATTEMPTS = 5
+    _AUTONOMY_STOP_MAX_HEADING_AGE_SEC = 5.0
 
     @staticmethod
     def _is_tracking_task_type(task_type: TaskType) -> bool:
@@ -1028,6 +1029,33 @@ class CollaborationService:
             task.execution_phase = "completed"
 
         task_store.update_task(task)
+
+    def dispatch_autonomy_stop(self, task: TaskContext) -> None:
+        ownship = situation_store.get_ownship()
+        reason = task.finish_reason.value
+        if ownship is None or not ownship.heading_available:
+            log_warning("NavStop", "缺少本船航向，未下发零航速",
+                        task_id=task.task_id, finish_reason=reason)
+            return
+
+        measured_at = ownship.timestamp
+        if measured_at.tzinfo is None:
+            measured_at = measured_at.replace(tzinfo=timezone.utc)
+        age_sec = (utc_now() - measured_at).total_seconds()
+        if abs(age_sec) > self._AUTONOMY_STOP_MAX_HEADING_AGE_SEC:
+            log_warning("NavStop", "本船航向时间不在有效范围内，未下发零航速",
+                        task_id=task.task_id, finish_reason=reason, heading_age_sec=age_sec)
+            return
+
+        heading = round(ownship.heading_deg, 2) % 360.0
+        info("NavStop", "开始请求零航速",
+             task_id=task.task_id, finish_reason=reason, task_mode=7, heading=heading, speed=0)
+        result = autonomy_client.post_stop(task.task_id, heading)
+        accepted = self._is_autonomy_dispatch_success(result)
+        log = info if accepted else log_warning
+        log("NavStop", "零航速指令已接受" if accepted else "零航速指令下发失败",
+            task_id=task.task_id, finish_reason=reason, task_mode=7, heading=heading, speed=0)
+        print_dispatch_response("自主模块(零航速)", result)
 
     def on_task_finished(self, task: TaskContext) -> None:
         # Publish the terminal status before cleanup, using the existing phase guard.

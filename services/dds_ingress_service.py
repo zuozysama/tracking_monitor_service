@@ -40,6 +40,7 @@ def _on_ownship_message(data: dict) -> None:
             platform_id=platform_id,
             speed_mps=float(data.get("speed_mps", 0.0)),
             heading_deg=float(data.get("heading_deg", 0.0)) % 360.0,
+            heading_available=data.get("heading_deg") is not None,
             longitude=float(data.get("longitude", 0.0)),
             latitude=float(data.get("latitude", 0.0)),
             timestamp=msg_ts,
