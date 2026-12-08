@@ -1,7 +1,7 @@
 import logging
 from typing import Optional
 
-from fastapi import APIRouter, HTTPException, Request
+from fastapi import APIRouter, Body, HTTPException, Request
 
 from domain.models import (
     CreateTaskRequest,
@@ -170,10 +170,17 @@ def get_task_debug_candidates(task_id: str):
         raise HTTPException(status_code=404, detail=str(e))
 
 
-@router.post("/tasks/{task_id}/terminate")
-def terminate_task(task_id: str, req: TerminateTaskRequest):
+@router.post("/tasks/terminate")
+def terminate_task(
+    req: TerminateTaskRequest = Body(openapi_examples={
+        "current_task": {
+            "summary": "终止当前任务",
+            "value": {"task_id": "", "reason": ""},
+        },
+    }),
+):
     try:
-        task = task_service.terminate_task(task_id, reason=req.reason)
+        task = task_service.terminate_current_task(task_id=req.task_id, reason=req.reason)
         return ok(
             {
                 "task_id": task.task_id,
@@ -186,6 +193,8 @@ def terminate_task(task_id: str, req: TerminateTaskRequest):
         )
     except LookupError as e:
         raise HTTPException(status_code=404, detail=str(e))
+    except TaskConflictError as e:
+        raise HTTPException(status_code=409, detail=str(e))
 
 
 @router.post("/callbacks/planning/feasibility")

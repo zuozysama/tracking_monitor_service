@@ -166,6 +166,10 @@ class CreateTaskRequest(CompatModel):
 
 
 class TerminateTaskRequest(CompatModel):
+    task_id: Optional[str] = Field(
+        default="",
+        description="传空字符串或省略时终止当前任务；传非空值时必须与当前任务 ID 一致。",
+    )
     reason: Optional[str] = None
 
 
@@ -226,6 +230,7 @@ class OwnShipState(CompatModel):
     longitude: float = Field(..., ge=-180.0, le=180.0)
     latitude: float = Field(..., ge=-90.0, le=90.0)
     heading_deg: float = Field(..., ge=0.0, lt=360.0)
+    heading_available: bool = Field(default=True, exclude=True)
     speed_mps: float = Field(..., ge=0.0)
     timestamp: datetime
 

@@ -1,4 +1,5 @@
 from datetime import timedelta
+from threading import RLock
 from typing import Optional
 
 from domain.enums import FinishReason, TaskStatus, TaskType
@@ -48,6 +49,10 @@ class TaskService:
         TaskType.EXPEL,
         TaskType.UNDERWATER_SEARCH,
     }
+
+    def __init__(self) -> None:
+        # Keep task handover and navigation commands ordered across API and scheduler threads.
+        self._lifecycle_lock = RLock()
 
     @staticmethod
     def _parse_target_batch_no_from_id(target_id: Optional[str]) -> Optional[int]:
@@ -120,6 +125,10 @@ class TaskService:
         return [waypoint.model_copy(deep=True) for waypoint in route]
 
     def create_task(self, req: CreateTaskRequest) -> TaskContext:
+        with self._lifecycle_lock:
+            return self._create_task(req)
+
+    def _create_task(self, req: CreateTaskRequest) -> TaskContext:
         existing_task = task_store.get_task(req.task_id)
         if existing_task is not None:
             if req.task_type == TaskType.PREPLAN:
@@ -207,12 +216,33 @@ class TaskService:
         )
 
     def terminate_task(self, task_id: str, reason: Optional[str] = None) -> TaskContext:
+        with self._lifecycle_lock:
+            return self._terminate_task(task_id, reason)
+
+    def terminate_current_task(
+        self, task_id: Optional[str] = None, reason: Optional[str] = None,
+    ) -> TaskContext:
+        with self._lifecycle_lock:
+            active_tasks = [
+                task for task in task_store.get_all_tasks()
+                if task.status in {TaskStatus.RUNNING, TaskStatus.WAITING_TARGET}
+            ]
+            if not active_tasks:
+                raise LookupError("no active task")
+            if len(active_tasks) > 1:
+                raise TaskConflictError("multiple active tasks")
+            current_task = active_tasks[0]
+            if task_id and task_id != current_task.task_id:
+                raise TaskConflictError("task_id does not match the current task")
+            return self._terminate_task(current_task.task_id, reason)
+
+    def _terminate_task(self, task_id: str, reason: Optional[str]) -> TaskContext:
         task = task_store.get_task(task_id)
         if task is None:
             raise LookupError("task not found")
 
         if not task.end_condition.manual_terminate_allowed:
-            raise ValueError("manual termination is not allowed for this task")
+            raise TaskConflictError("manual termination is not allowed for this task")
 
         if reason:
             reason_text = reason.strip()
@@ -495,6 +525,10 @@ class TaskService:
         return task_store.get_all_tasks()
 
     def tick_task(self, task_id: str) -> None:
+        with self._lifecycle_lock:
+            self._tick_task(task_id)
+
+    def _tick_task(self, task_id: str) -> None:
         task = task_store.get_task(task_id)
         if task is None:
             return
@@ -502,8 +536,13 @@ class TaskService:
         if task.status not in {TaskStatus.RUNNING, TaskStatus.WAITING_TARGET}:
             return
 
-        self._refresh_task_result(task)
-        self._apply_end_conditions(task)
+        is_tracking = self._is_tracking_task_type(task.task_type)
+        if is_tracking:
+            if not self._apply_end_conditions(task):
+                self._refresh_task_result(task)
+        else:
+            self._refresh_task_result(task)
+            self._apply_end_conditions(task)
 
         latest = task_store.get_task(task_id)
         if latest is not None and latest.status in {
@@ -511,22 +550,25 @@ class TaskService:
             TaskStatus.TERMINATED,
             TaskStatus.ABNORMAL,
         }:
+            if (
+                is_tracking
+                and latest.status == TaskStatus.COMPLETED
+                and latest.finish_reason in {FinishReason.TIMEOUT, FinishReason.OUT_OF_REGION}
+            ):
+                collaboration_service.dispatch_autonomy_stop(latest)
             collaboration_service.on_task_finished(latest)
 
-    def _apply_end_conditions(self, task: TaskContext) -> None:
+    def _apply_end_conditions(self, task: TaskContext) -> bool:
         if task.status not in {TaskStatus.RUNNING, TaskStatus.WAITING_TARGET}:
-            return
+            return False
 
         if self._check_duration(task):
-            return
+            return True
 
         if self._is_tracking_task_type(task.task_type):
-            if self._check_tracking_out_of_region(task):
-                return
+            return self._check_tracking_out_of_region(task)
 
-        if task.task_type == TaskType.FIXED_TRACKING:
-            if fixed_tracking_service.check_out_of_region(task):
-                return
+        return task.task_type == TaskType.FIXED_TRACKING and fixed_tracking_service.check_out_of_region(task)
 
     def _check_tracking_out_of_region(self, task: TaskContext) -> bool:
         if not task.end_condition.out_of_region_finish:
