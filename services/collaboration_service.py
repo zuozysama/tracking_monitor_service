@@ -5,6 +5,7 @@ from threading import RLock
 from typing import Optional, Union
 
 from adapters.dds import get_dds_adapter
+from algorithms.target_filter import target_priority_key
 from clients.autonomy_client import autonomy_client
 from clients.media_client import media_client
 from clients.media_recording import DualVideoRecorder
@@ -225,17 +226,11 @@ class CollaborationService:
         except Exception:
             return default
 
-    def _candidate_rank_key(self, item: dict) -> tuple[float, float, float, float]:
-        # Must stay consistent with algorithms.target_filter._build_rank_key:
-        # threat(desc) -> value(desc) -> length(desc) -> distance(asc)
+    def _candidate_rank_key(self, item: dict) -> tuple[int, float, float]:
         threat_level = int(self._safe_float(item.get("rank_threat_level", item.get("threat_level")), 0.0))
         value_score = self._safe_float(item.get("rank_value_score", item.get("value_score")), 0.0)
         target_length_m = self._safe_float(item.get("rank_target_length_m", item.get("target_length_m")), 0.0)
-        distance_raw = item.get("rank_distance_m")
-        if distance_raw is None:
-            distance_raw = item.get("distance_m")
-        distance_m = self._safe_float(distance_raw, float("inf")) if distance_raw is not None else float("inf")
-        return (-float(threat_level), -value_score, -target_length_m, distance_m)
+        return target_priority_key(threat_level, value_score, target_length_m)
 
     @staticmethod
     def _is_type_or_threat_only_manual_selection_mode(task: TaskContext) -> bool:
@@ -915,7 +910,7 @@ class CollaborationService:
                          size_kb=photo_payload.get("file_size_kb", 0))
                 elif _photo_count % 10 == 0:
                     info("Media", f"task={task.task_id} 拍照第{_photo_count}次",
-                         interval="5s")
+                         interval=f"{media.photo_interval_sec}s")
 
         if media.video_enabled and channel_id:
             # The callback publishes using the task/target associated with this segment.
