@@ -206,20 +206,12 @@ def _target_value_score(target: TargetState) -> float:
     return target_type_value
 
 
-def _build_rank_key(
+def target_priority_key(
     threat_level: int,
     value_score: float,
     target_length_m: float,
-    distance_m: Optional[float],
-) -> Tuple[float, float, float, float]:
-    # Ranking rule: threat(desc) -> value(desc) -> length(desc) -> distance(asc)
-    distance_rank = distance_m if distance_m is not None else float("inf")
-    return (
-        -float(threat_level),
-        -float(value_score),
-        -float(target_length_m),
-        float(distance_rank),
-    )
+) -> tuple[int, float, float]:
+    return (-threat_level, -value_score, -target_length_m)
 
 
 def _resolve_range_window(constraint: Optional[TargetConstraint]) -> Tuple[float, float]:
@@ -427,6 +419,7 @@ def filter_and_select_target(
     default_surface_position_attr: int = DEFAULT_SURFACE_TARGET_POSITION_ATTR,
     default_min_threat_level: Optional[int] = None,
     keep_current_target_outside_task_area: bool = False,
+    distance_tiebreaker_only_without_current_target: bool = False,
 ) -> Tuple[Optional[TargetState], List[dict]]:
     # Keep signature for compatibility; ranking no longer relies on legacy weighted total_score.
     _ = identity_weights
@@ -443,6 +436,7 @@ def filter_and_select_target(
     )
     sector_skipped_for_identity = _has_explicit_identity_constraint(constraint)
     candidates = []
+    current_candidate = None
 
     for target in targets:
         if not target.active:
@@ -500,37 +494,38 @@ def filter_and_select_target(
         threat_level = int(target.threat_level or 0)
         value_score = _target_value_score(target=target)
         target_length_m = float(target.target_length_m or 0.0)
-        rank_key = _build_rank_key(
-            threat_level=threat_level,
-            value_score=value_score,
-            target_length_m=target_length_m,
-            distance_m=distance_m,
-        )
+        candidate = {
+            "target": target,
+            "value_score": value_score,
+            "distance_m": distance_m,
+            "bearing_to_target_deg": bearing_to_target_deg,
+            "relative_bearing_deg": relative_bearing_deg,
+            "rank_threat_level": threat_level,
+            "rank_value_score": value_score,
+            "rank_target_length_m": target_length_m,
+            "rank_distance_m": distance_m if distance_m is not None else float("inf"),
+            "priority_key": target_priority_key(threat_level, value_score, target_length_m),
+        }
+        candidates.append(candidate)
+        if is_current_target and current_candidate is None:
+            current_candidate = candidate
 
-        candidates.append(
-            {
-                "target": target,
-                "value_score": value_score,
-                "distance_m": distance_m,
-                "bearing_to_target_deg": bearing_to_target_deg,
-                "relative_bearing_deg": relative_bearing_deg,
-                "rank_threat_level": threat_level,
-                "rank_value_score": value_score,
-                "rank_target_length_m": target_length_m,
-                "rank_distance_m": distance_m if distance_m is not None else float("inf"),
-                "rank_key": rank_key,
-            }
-        )
-
-    # Unified ordering for both auto selection and manual-switch baseline:
-    # threat(desc) -> value(desc) -> length(desc) -> distance(asc)
-    candidates.sort(key=lambda item: item["rank_key"])
-    top_k_candidates = candidates[: get_tracking_top_k_candidates()]
-    selected_target = _apply_hysteresis(
-        candidates=top_k_candidates,
-        current_target_id=current_target_id,
-        current_target_batch_no=current_target_batch_no,
+    rank_by_distance = not (
+        distance_tiebreaker_only_without_current_target and current_candidate is not None
     )
+    if rank_by_distance:
+        candidates.sort(key=lambda item: (item["priority_key"], item["rank_distance_m"]))
+    else:
+        candidates.sort(key=lambda item: (item["priority_key"], item is not current_candidate))
+    top_k_candidates = candidates[: get_tracking_top_k_candidates()]
+    if distance_tiebreaker_only_without_current_target:
+        selected_target = candidates[0]["target"] if candidates else None
+    else:
+        selected_target = _apply_hysteresis(
+            candidates=top_k_candidates,
+            current_target_id=current_target_id,
+            current_target_batch_no=current_target_batch_no,
+        )
 
     _print_filter_debug(
         candidates=top_k_candidates,
@@ -569,6 +564,7 @@ def filter_and_select_target(
                     "value_score_desc": item["rank_value_score"],
                     "target_length_m_desc": item["rank_target_length_m"],
                     "distance_m_asc": rank_distance_m,
+                    "distance_tiebreaker_applied": rank_by_distance,
                 },
                 "distance_m": item["distance_m"],
                 "bearing_to_target_deg": item["bearing_to_target_deg"],
