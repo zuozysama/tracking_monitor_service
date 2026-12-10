@@ -1,10 +1,26 @@
 import unittest
+from contextlib import ExitStack
 from datetime import timedelta
 from unittest.mock import patch
 
-from domain.enums import TaskStatus, TaskType
-from domain.models import EndCondition, PatrolPlanOutput, PatrolWaypoint, TaskContext, TrackingPlanOutput
+from config.settings import settings
+from domain.enums import FinishReason, TaskStatus, TaskType
+from domain.models import (
+    CreateTaskRequest,
+    EndCondition,
+    GeoPoint,
+    OwnShipState,
+    PatrolPlanOutput,
+    PatrolWaypoint,
+    TargetInfo,
+    TaskArea,
+    TaskContext,
+    TrackingPlanOutput,
+)
 from services.collaboration_service import collaboration_service
+from services.task_service import task_service
+from store.collaboration_store import collaboration_store
+from store.situation_store import situation_store
 from store.task_store import task_store
 from utils.time_utils import utc_now
 
@@ -155,6 +171,140 @@ class AutonomyDispatchPolicyTestCase(unittest.TestCase):
             task_store.update_task(task)
             collaboration_service.dispatch_autonomy_if_changed(task)
             self.assertEqual(mock_post.call_count, 5)
+
+
+
+class AutonomyStopTestCase(unittest.TestCase):
+    def setUp(self) -> None:
+        for store in (task_store, situation_store, collaboration_store):
+            store.reset()
+            self.addCleanup(store.reset)
+        self.autonomy = settings.external_services.autonomy
+        patches = ExitStack()
+        self.addCleanup(patches.close)
+        patches.enter_context(patch.object(self.autonomy, "mode", "mock"))
+        patches.enter_context(patch.object(collaboration_service, "on_task_finished"))
+        self.refresh = patches.enter_context(patch.object(task_service, "_refresh_task_result"))
+
+    def _set_ownship(self, longitude=121.5, heading=123.456, *, age_sec=0, available=True):
+        situation_store.update_ownship(OwnShipState(
+            platform_id=1001,
+            longitude=longitude,
+            latitude=31.22,
+            heading_deg=heading,
+            heading_available=available,
+            speed_mps=4,
+            timestamp=utc_now() - timedelta(seconds=age_sec),
+        ))
+
+    def _expired_task(self, task_id="00123"):
+        task = _base_task(task_id, TaskType.ESCORT)
+        task.end_condition.duration_sec = 1
+        task.start_time -= timedelta(seconds=2)
+        task_store.create_task(task)
+        return task
+
+    def test_timeout_dispatches_zero_speed_once_before_any_route_update(self):
+        self._set_ownship()
+        task = self._expired_task()
+        task_service.tick_task(task.task_id)
+        task_service.tick_task(task.task_id)
+
+        self.assertEqual(task.status, TaskStatus.COMPLETED)
+        self.assertEqual(task.finish_reason, FinishReason.TIMEOUT)
+        self.refresh.assert_not_called()
+        self.assertEqual(collaboration_store.get_autonomy_tracking_logs(), [{
+            "task_id": "00123",
+            "task_status": 1,
+            "task_mode": 7,
+            "params": {"heading": 123.46, "speed": 0},
+        }])
+
+    def test_out_of_region_dispatches_only_after_ownship_enters_and_leaves(self):
+        task = _base_task("region-001", TaskType.ESCORT)
+        task.task_area = TaskArea(
+            area_type="circle",
+            center=GeoPoint(longitude=121.5, latitude=31.22),
+            radius_m=500,
+        )
+        task_store.create_task(task)
+        self._set_ownship(longitude=121.52)
+        task_service.tick_task(task.task_id)
+        self.assertEqual(collaboration_store.get_autonomy_tracking_logs(), [])
+
+        self._set_ownship()
+        task_service.tick_task(task.task_id)
+        self.assertTrue(task.has_entered_task_area)
+        self.assertEqual(collaboration_store.get_autonomy_tracking_logs(), [])
+
+        self._set_ownship(longitude=121.52, heading=47.896)
+        task.end_condition.out_of_region_finish = False
+        task_service.tick_task(task.task_id)
+        self.assertEqual(collaboration_store.get_autonomy_tracking_logs(), [])
+
+        task.end_condition.out_of_region_finish = True
+        task_service.tick_task(task.task_id)
+        task_service.tick_task(task.task_id)
+        self.assertEqual(task.finish_reason, FinishReason.OUT_OF_REGION)
+        self.assertEqual(len(collaboration_store.get_autonomy_tracking_logs()), 1)
+        self.assertEqual(
+            collaboration_store.get_autonomy_tracking_logs()[0]["params"],
+            {"heading": 47.90, "speed": 0},
+        )
+
+    def test_replacement_and_manual_termination_do_not_dispatch_zero_speed(self):
+        self._set_ownship()
+        replaced = self._expired_task()
+        active = task_service.create_task(CreateTaskRequest(
+            task_id="follow-up",
+            task_type=TaskType.ESCORT,
+            target_info=TargetInfo(target_batch_no=1),
+        ))
+        task_service.tick_task(replaced.task_id)
+        task_service.terminate_task(active.task_id)
+        self.assertEqual(replaced.status, TaskStatus.TERMINATED)
+        self.assertEqual(active.status, TaskStatus.TERMINATED)
+        self.assertEqual(collaboration_store.get_autonomy_tracking_logs(), [])
+
+    def test_missing_or_stale_heading_keeps_task_completed_without_dispatch(self):
+        for source in ("missing_nav", "missing_heading", "stale"):
+            with self.subTest(source=source):
+                if source != "missing_nav":
+                    self._set_ownship(age_sec=30 if source == "stale" else 0,
+                                      available=source != "missing_heading")
+                task = self._expired_task(source)
+                task_service.tick_task(task.task_id)
+                self.assertEqual(task.status, TaskStatus.COMPLETED)
+                self.assertEqual(collaboration_store.get_autonomy_tracking_logs(), [])
+
+    def test_autonomy_rejection_is_logged_without_resending_on_next_tick(self):
+        self._set_ownship(heading=359.999)
+        task = self._expired_task()
+        with (
+            patch.object(self.autonomy, "mode", "http"),
+            patch.object(self.autonomy, "base_url", "http://autonomy.invalid"),
+            patch("clients.autonomy_client.requests.post") as post,
+        ):
+            post.return_value.status_code = 200
+            post.return_value.json.return_value = {"code": 400, "message": "rejected"}
+            task_service.tick_task(task.task_id)
+            task_service.tick_task(task.task_id)
+
+        post.assert_called_once_with(
+            "http://autonomy.invalid/api/v1/set_plan",
+            json={
+                "task_id": task.task_id,
+                "task_status": 1,
+                "task_mode": 7,
+                "params": {"heading": 0.0, "speed": 0},
+            },
+            timeout=self.autonomy.timeout_sec,
+        )
+        self.assertEqual(task.status, TaskStatus.COMPLETED)
+        log = collaboration_store.get_autonomy_http_dispatch_logs()[0]
+        self.assertEqual(log["dispatch_kind"], "stop")
+        self.assertEqual(log["payload_summary"]["speed"], 0)
+        self.assertFalse(log["accepted"])
 
 
 if __name__ == "__main__":

@@ -375,80 +375,69 @@ class ApiContractTestCase(unittest.TestCase):
         self.assertEqual(execute_resp.json()["data"]["task_id"], task_id)
         self.assertEqual(execute_resp.json()["data"]["task_type"], "escort")
 
-    def test_execute_patrol_before_target_reuses_confirmed_preplan_route(self):
-        task_id = "task-preplan-confirmed-route-001"
-        area = {
-            "area_type": "polygon",
-            "points": [
-                {"longitude": 121.49, "latitude": 31.21},
-                {"longitude": 121.52, "latitude": 31.21},
-                {"longitude": 121.52, "latitude": 31.23},
-            ],
-        }
-
-        self.client.post(
-            "/mock/dds/navigation",
-            json={
-                "platform_id": 1001,
-                "speed_mps": 6.2,
-                "heading_deg": 10.0,
-                "longitude": 121.5000000,
-                "latitude": 31.2200000,
+    def test_polygon_patrol_replans_from_execution_navigation(self):
+        def navigate(latitude):
+            resp = self.client.post("/mock/dds/navigation", json={
+                "platform_id": 1001, "speed_mps": 5.1, "heading_deg": 180.0,
+                "longitude": 121.06, "latitude": latitude,
                 "timestamp": datetime.now(timezone.utc).isoformat(),
-            },
-        )
+            })
+            self.assertEqual(resp.status_code, 200, resp.text)
 
-        preplan_resp = self.client.post(
-            "/api/v1/tasks",
-            json={
-                "task_id": task_id,
-                "task_type": "preplan",
-                "task_area": area,
-                "expected_speed": 8.5,
-                "end_condition": {"duration_sec": 300},
-            },
-        )
-        self.assertEqual(preplan_resp.status_code, 200)
-        confirmed_route = preplan_resp.json()["data"]["preplan_result"]["planned_route"]
-        self.assertGreater(len(confirmed_route), 0)
+        def coordinates(waypoints):
+            return [(round(point["longitude"], 7), round(point["latitude"], 7)) for point in waypoints]
 
-        self.client.post(
-            "/mock/dds/navigation",
-            json={
-                "platform_id": 1001,
-                "speed_mps": 5.1,
-                "heading_deg": 210.0,
-                "longitude": 121.6400000,
-                "latitude": 31.3500000,
-                "timestamp": datetime.now(timezone.utc).isoformat(),
-            },
-        )
+        for task_type in ("patrol", "escort"):
+            for pattern in ("lawnmower", "concentric"):
+                with self.subTest(task_type=task_type, pattern=pattern):
+                    task_id = f"task-replan-{task_type}-{pattern}"
+                    req = {
+                        "task_id": task_id, "expected_speed": 3.0,
+                        "end_condition": {"duration_sec": 300},
+                        "task_area": {
+                            "area_type": "polygon", "patrol_pattern": pattern,
+                            "points": [
+                                {"longitude": 121.0, "latitude": 31.0},
+                                {"longitude": 121.05, "latitude": 31.0},
+                                {"longitude": 121.05, "latitude": 31.04},
+                                {"longitude": 121.0, "latitude": 31.04},
+                            ],
+                        },
+                    }
+                    navigate(31.039)
+                    preplan = self.client.post("/api/v1/tasks", json={**req, "task_type": "preplan"})
+                    self.assertEqual(preplan.status_code, 200, preplan.text)
+                    preplanned = preplan.json()["data"]["preplan_result"]["planned_route"]
+                    self.assertEqual(coordinates(preplanned)[0], (121.05, 31.04))
 
-        execute_resp = self.client.post(
-            "/api/v1/tasks",
-            json={
-                "task_id": task_id,
-                "task_type": "escort",
-                "task_area": area,
-                "expected_speed": 3.0,
-                "end_condition": {"duration_sec": 300},
-            },
-        )
-        self.assertEqual(execute_resp.status_code, 200)
+                    wait_for_navigation = task_type == "patrol" and pattern == "concentric"
+                    if wait_for_navigation:
+                        situation_store.reset()
+                    else:
+                        navigate(31.001)
+                    execute = self.client.post("/api/v1/tasks", json={**req, "task_type": task_type})
+                    self.assertEqual(execute.status_code, 200, execute.text)
+                    self.assertEqual(execute.json()["data"]["task_id"], task_id)
+                    if wait_for_navigation:
+                        self.assertFalse(any(item["task_id"] == task_id
+                                             for item in collaboration_store.get_autonomy_patrol_logs()))
+                        navigate(31.001)
+                        task_service.tick_task(task_id)
+                    dispatches = [item for item in collaboration_store.get_autonomy_patrol_logs()
+                                  if item["task_id"] == task_id]
+                    self.assertEqual(len(dispatches), 1)
+                    dispatched = coordinates(dispatches[0]["params"]["waypoints"])
+                    self.assertEqual(dispatched[0], (121.05, 31.0))
+                    self.assertLess(dispatched[1][1], 31.02)
 
-        output_resp = self.client.get(f"/api/v1/{task_id}/output")
-        self.assertEqual(output_resp.status_code, 200)
-        output_data = output_resp.json()["data"]
-        patrol_output = output_data["patrol_plan_output"]
-        self.assertIsNotNone(patrol_output)
-
-        executed_waypoints = patrol_output["waypoints"]
-        self.assertEqual(len(executed_waypoints), len(confirmed_route))
-        for idx, waypoint in enumerate(executed_waypoints):
-            confirmed = confirmed_route[idx]
-            self.assertAlmostEqual(waypoint["longitude"], confirmed["longitude"], places=7)
-            self.assertAlmostEqual(waypoint["latitude"], confirmed["latitude"], places=7)
-            self.assertAlmostEqual(waypoint["expected_speed"], confirmed["expected_speed"], places=7)
+                    navigate(31.039)
+                    task_service.tick_task(task_id)
+                    output = self.client.get(f"/api/v1/{task_id}/output")
+                    self.assertEqual(output.status_code, 200, output.text)
+                    result = coordinates(output.json()["data"]["patrol_plan_output"]["waypoints"])
+                    self.assertEqual(result, dispatched)
+                    self.assertEqual(sum(item["task_id"] == task_id
+                                         for item in collaboration_store.get_autonomy_patrol_logs()), 1)
 
     def test_execute_underwater_before_target_reuses_confirmed_preplan_route(self):
         task_id = "task-preplan-confirmed-underwater-001"
@@ -1091,6 +1080,73 @@ class ApiContractTestCase(unittest.TestCase):
         self.assertEqual(result_after_ownship_leaves["task_status"], "completed")
         self.assertEqual(result_after_ownship_leaves["finish_reason"], "out_of_region")
 
+    def test_terminate_current_waiting_task_without_task_id(self):
+        task_id = "terminate-waiting"
+        response = self.client.post("/api/v1/tasks", json={
+            "task_id": task_id,
+            "task_type": "escort",
+            "target_info": {"target_batch_no": 301},
+        })
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(task_store.get_task(task_id).status.value, "waiting_target")
+
+        result = self.client.post("/api/v1/tasks/terminate", json={})
+        self.assertEqual(result.status_code, 200)
+        self.assertEqual(result.json()["data"]["task_id"], task_id)
+        self.assertEqual(result.json()["data"]["task_status"], "terminated")
+        self.assertEqual(result.json()["data"]["finish_reason"], "manual_terminated")
+
+        retry = self.client.post("/api/v1/tasks/terminate", json={})
+        self.assertEqual(retry.status_code, 404)
+
+    def test_terminate_current_task_checks_supplied_id(self):
+        task_id = "terminate-with-id-check"
+        response = self.client.post("/api/v1/tasks", json={
+            "task_id": task_id,
+            "task_type": "escort",
+            "target_info": {"target_batch_no": 301},
+        })
+        self.assertEqual(response.status_code, 200)
+
+        result = self.client.post("/api/v1/tasks/terminate", json={"task_id": "different-task"})
+        self.assertEqual(result.status_code, 409)
+        self.assertEqual(task_store.get_task(task_id).status.value, "waiting_target")
+
+        result = self.client.post("/api/v1/tasks/terminate", json={"task_id": task_id})
+        self.assertEqual(result.status_code, 200)
+        self.assertEqual(result.json()["data"]["task_id"], task_id)
+
+    def test_terminate_current_task_rejects_manual_termination_when_disabled(self):
+        task_id = "terminate-disallowed"
+        response = self.client.post("/api/v1/tasks", json={
+            "task_id": task_id,
+            "task_type": "escort",
+            "target_info": {"target_batch_no": 301},
+            "end_condition": {"manual_terminate_allowed": False},
+        })
+        self.assertEqual(response.status_code, 200)
+
+        result = self.client.post("/api/v1/tasks/terminate", json={"task_id": ""})
+        self.assertEqual(result.status_code, 409)
+        self.assertEqual(task_store.get_task(task_id).status.value, "waiting_target")
+
+    def test_terminate_current_task_rejects_multiple_active_tasks(self):
+        task_id = "terminate-ambiguous"
+        response = self.client.post("/api/v1/tasks", json={
+            "task_id": task_id,
+            "task_type": "escort",
+            "target_info": {"target_batch_no": 301},
+        })
+        self.assertEqual(response.status_code, 200)
+        task = task_store.get_task(task_id)
+        other_task = task.model_copy(update={"task_id": "another-active-task"})
+        task_store.create_task(other_task)
+
+        result = self.client.post("/api/v1/tasks/terminate", json={"task_id": ""})
+        self.assertEqual(result.status_code, 409)
+        self.assertEqual(task.status.value, "waiting_target")
+        self.assertEqual(other_task.status.value, "waiting_target")
+
     def test_arrival_with_enable_optical_opens_optical(self):
         self.assertEqual(self._post_ownship().status_code, 200)
         targets = [
@@ -1173,10 +1229,11 @@ class ApiContractTestCase(unittest.TestCase):
         self.assertEqual(open_decoded["target_batch_no"], 301)
 
         terminate_resp = self.client.post(
-            f"/api/v1/tasks/{task_id}/terminate",
-            json={"reason": "test close optical"},
+            "/api/v1/tasks/terminate",
+            json={"task_id": "", "reason": "test close optical"},
         )
         self.assertEqual(terminate_resp.status_code, 200)
+        self.assertEqual(terminate_resp.json()["data"]["task_id"], task_id)
         publish_logs_after_close = self.client.get("/mock/collaboration/dds/publish-logs").json()["data"]["items"]
         optical_publish_logs_after_close = [
             item for item in publish_logs_after_close if item.get("topic") == ELECTRO_OPTICAL_LINKAGE_CMD_TOPIC
@@ -1210,6 +1267,7 @@ class ApiContractTestCase(unittest.TestCase):
                     ],
                 },
                 "end_condition": {"duration_sec": 120},
+                "linkage_param": {"enable_optical": False, "enable_evidence": False},
             },
         )
         self.assertEqual(create_resp.status_code, 200)
@@ -1237,7 +1295,7 @@ class ApiContractTestCase(unittest.TestCase):
         result_after = self.client.get(f"/api/v1/{task_id}/result")
         self.assertEqual(result_after.status_code, 200)
         result_data = result_after.json()["data"]
-        self.assertIsNone(result_data.get("linkage_param"))
+        self.assertFalse(result_data["linkage_param"]["enable_optical"])
         self.assertIsNone(result_data.get("optronic_status"))
 
         cmd_logs_resp = self.client.get("/mock/collaboration/optical-linkage/commands")
