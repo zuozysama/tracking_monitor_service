@@ -81,6 +81,7 @@ class MediaServiceEndpointConfig(ExternalServiceEndpointConfig):
     front_rtsp_url: str = ""
     rear_rtsp_url: str = ""
     output_dir: str = "artifacts/media"
+    download_max_concurrent: int = Field(default=3, ge=1)
 
 
 class ExternalServicesConfig(BaseModel):
@@ -280,6 +281,9 @@ def load_settings(config_file: str = "config/service_settings.yaml") -> ServiceC
         value = _get_env_str(name)
         if value is not None:
             media[field] = value
+    limit = _get_env_int("EO_MEDIA_DOWNLOAD_MAX_CONCURRENT")
+    if limit is not None and limit > 0:
+        media["download_max_concurrent"] = limit
     return ServiceConfig(**merged)
 
 

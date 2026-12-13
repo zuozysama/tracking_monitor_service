@@ -59,7 +59,7 @@ class DualMediaTests(unittest.TestCase):
             cfg=load_settings()
         self.assertIsInstance(cfg.external_services.media,ExternalServiceEndpointConfig)
         self.assertEqual(cfg.external_services.media.rtsp_url,'rtsp://legacy-config')
-        self.assertEqual(set(type(cfg.external_services.media).model_fields),{'mode','base_url','timeout_sec','rtsp_url','front_rtsp_url','rear_rtsp_url','output_dir'})
+        self.assertEqual(set(type(cfg.external_services.media).model_fields),{'mode','base_url','timeout_sec','rtsp_url','front_rtsp_url','rear_rtsp_url','output_dir','download_max_concurrent'})
         self.assertNotIn('selected_media_channel_id',TaskContext.model_fields)
 
     def test_photo_uses_selected_url_and_returns_actual_channel(self):
@@ -185,7 +185,7 @@ class DualMediaTests(unittest.TestCase):
             self.assertEqual(line.split()[0], f"12:30:{(count - 1) * 10:02d}")
             self.assertIn(task.task_id, line)
             self.assertIn(f"第{count}次拍照请求", line)
-            self.assertIn(f"task={task.task_id} 第{count}次拍照 本地保存未确认，远程推送已跳过", lines[2 * count - 1])
+            self.assertIn(f"task={task.task_id} 第{count}次拍照 本地保存未确认", lines[2 * count - 1])
 
     def test_video_result_uses_segment_target_snapshot_after_live_target_changes(self):
         service=CollaborationService();task=self.task()

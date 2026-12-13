@@ -9,7 +9,6 @@ from adapters.dds import get_dds_adapter
 from algorithms.target_filter import target_priority_key
 from clients.autonomy_client import autonomy_client
 from clients.media_client import media_client
-from clients.photo_push import report_photo_result
 from clients.media_recording import DualVideoRecorder
 from clients.media_routing import select_evidence_channel
 from store.situation_store import situation_store
@@ -56,7 +55,7 @@ from utils.config_utils import (
 from utils.geo_utils import haversine_distance_m
 from utils.terminal import (
     info, success, warning as log_warning, print_publish_dds, print_dispatch_to,
-    print_dispatch_response, print_photo_request, print_rule,
+    print_dispatch_response, print_photo_request, print_photo_result, print_rule,
 )
 from utils.time_utils import utc_now
 from services.completion_report_repeater import completion_report_repeater
@@ -908,7 +907,10 @@ class CollaborationService:
                     else:
                         photo_result = media_client.capture_photo(task.task_id)
                 finally:
-                    report_photo_result(task.task_id, count, photo_result, local_capture=channel_id is not None)
+                    local_status = "未确认"
+                    if channel_id is not None:
+                        local_status = "成功" if photo_result.get("saved_local") else "失败"
+                    print_photo_result(task.task_id, count, local_status)
                 photo_payload = self._build_stream_media_payload(
                     task=photo_task,
                     media=media,

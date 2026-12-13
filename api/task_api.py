@@ -1,8 +1,12 @@
 import logging
+from threading import BoundedSemaphore
 from typing import Optional
+from urllib.parse import quote
 
 from fastapi import APIRouter, Body, HTTPException, Request
+from fastapi.responses import StreamingResponse
 
+from config.settings import settings
 from domain.models import (
     CreateTaskRequest,
     FeasibilityCallbackRequest,
@@ -11,6 +15,7 @@ from domain.models import (
     TerminateTaskRequest,
 )
 from domain.response import ok
+from services.eo_media_service import media_files, zip_chunks
 from services.task_service import TaskConflictError, task_service
 from utils.geo_utils import haversine_distance_m
 from utils.terminal import print_received_task
@@ -114,6 +119,58 @@ def list_tasks():
         for task in tasks
     ]
     return ok({"items": items})
+
+
+_download_slots = BoundedSemaphore(settings.external_services.media.download_max_concurrent)
+
+
+class _MediaDownload(StreamingResponse):
+    media_type = "application/zip"
+
+    def __init__(self, task_id: str, files, slots):
+        name = f"{task_id}_eo_media.zip"
+        disposition = (f'attachment; filename="{name}"' if name.isascii()
+                       else f"attachment; filename=\"eo_media.zip\"; filename*=UTF-8''{quote(name)}")
+        self._slots = slots
+        self._chunks = zip_chunks(files)
+        super().__init__(self._chunks, headers={
+            "Content-Disposition": disposition,
+            "X-Accel-Buffering": "no",
+        })
+
+    async def __call__(self, scope, receive, send):
+        # Also release when the client disconnects before the first chunk is read.
+        try:
+            await super().__call__(scope, receive, send)
+        finally:
+            try:
+                self._chunks.close()
+            finally:
+                self._slots.release()
+
+
+# Catch decoded separators as invalid IDs instead of treating them as subdirectories.
+@router.get("/{task_id:path}/eo-media/download", include_in_schema=False)
+@router.get("/{task_id}/eo-media/download", response_class=StreamingResponse,
+            responses={200: {"content": {"application/zip": {"schema": {"type": "string", "format": "binary"}}}},
+                       400: {"description": "任务编号无效"}, 404: {"description": "没有可下载的媒体"},
+                       429: {"description": "同时下载数已达上限"}})
+def download_eo_media(task_id: str):
+    """下载任务目录中已完成的照片与录像。"""
+    slots = _download_slots
+    if not slots.acquire(blocking=False):
+        raise HTTPException(status_code=429, detail="同时下载数已达上限，请稍后重试")
+    try:
+        try:
+            files = media_files(task_id)
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+        except FileNotFoundError as exc:
+            raise HTTPException(status_code=404, detail=str(exc)) from exc
+        return _MediaDownload(task_id, files, slots)
+    except BaseException:
+        slots.release()
+        raise
 
 
 @router.get("/{task_id}/status")
