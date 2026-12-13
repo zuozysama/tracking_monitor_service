@@ -83,7 +83,7 @@ class RealLjdssAdapter(DdsAdapter):
                 "dst": dst,
                 "sample_size": sample_size,
                 "raw_hex": raw_hex,
-                "body_hex": body_hex,
+                "body_hex": raw_hex if raw_hex == body_hex else body_hex,
                 "decoded": decoded,
                 "receive_time": utc_now(),
             }
