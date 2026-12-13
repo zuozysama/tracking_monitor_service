@@ -161,7 +161,7 @@ class DualMediaTests(unittest.TestCase):
         def capture(task_id):
             nonlocal clock
             requests.append(clock)
-            self.assertEqual(len(output.getvalue().splitlines()), len(requests))
+            self.assertEqual(output.getvalue().count("拍照请求已发起"), len(requests))
             clock += 2.2
             return {"success": True}
 
@@ -180,11 +180,12 @@ class DualMediaTests(unittest.TestCase):
         self.assertEqual(requests, [0.0, 10.0, 20.0])
         self.assertEqual(task.last_photo_time, start + timedelta(seconds=20))
         lines = output.getvalue().splitlines()
-        self.assertEqual(len(lines), 3)
-        for count, line in enumerate(lines, 1):
+        self.assertEqual(len(lines), 6)
+        for count, line in enumerate(lines[::2], 1):
             self.assertEqual(line.split()[0], f"12:30:{(count - 1) * 10:02d}")
             self.assertIn(task.task_id, line)
             self.assertIn(f"第{count}次拍照请求", line)
+            self.assertIn(f"task={task.task_id} 第{count}次拍照 本地保存未确认，远程推送已跳过", lines[2 * count - 1])
 
     def test_video_result_uses_segment_target_snapshot_after_live_target_changes(self):
         service=CollaborationService();task=self.task()

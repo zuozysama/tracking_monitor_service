@@ -9,6 +9,7 @@ from adapters.dds import get_dds_adapter
 from algorithms.target_filter import target_priority_key
 from clients.autonomy_client import autonomy_client
 from clients.media_client import media_client
+from clients.photo_push import report_photo_result
 from clients.media_recording import DualVideoRecorder
 from clients.media_routing import select_evidence_channel
 from store.situation_store import situation_store
@@ -898,11 +899,16 @@ class CollaborationService:
                 task._last_photo_start_monotonic = monotonic()
                 task.last_photo_time = utc_now()
                 task._media_photo_count += 1
-                print_photo_request(task.task_id, task._media_photo_count, media.photo_interval_sec, task.last_photo_time)
-                if channel_id:
-                    photo_result = media_client.capture_photo(task.task_id, channel_id=channel_id)
-                else:
-                    photo_result = media_client.capture_photo(task.task_id)
+                count = task._media_photo_count
+                print_photo_request(task.task_id, count, media.photo_interval_sec, task.last_photo_time)
+                photo_result = {}
+                try:
+                    if channel_id:
+                        photo_result = media_client.capture_photo(task.task_id, channel_id=channel_id)
+                    else:
+                        photo_result = media_client.capture_photo(task.task_id)
+                finally:
+                    report_photo_result(task.task_id, count, photo_result, local_capture=channel_id is not None)
                 photo_payload = self._build_stream_media_payload(
                     task=photo_task,
                     media=media,

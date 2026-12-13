@@ -1,0 +1,62 @@
+v1.1.21 更新日志
+日期 2026-12-13
+
+一、拍照取证新增远程副本和结果日志
+
+原来照片保存在跟踪监视服务的本地目录，取回照片需要登录服务器手动拷贝。升级后仍保留原图和文件名。开启推送时，本地抓图成功后，后台把同名 JPG 另存到接收服务器。拍照流程无需等待网络传输，录像不推送。默认关闭，沿用 v1.1.20 的拍照计时方式。
+
+每次拍照保留原有的请求日志，另记录本地保存和远程推送的结果。例如
+[Media] task=demo 第1次拍照 本地保存成功，远程推送成功
+只有接收端写入文件并返回匹配的成功回执后，才会显示远程推送成功。结果可能晚于下一次请求，按任务编号和拍照序号对应。核对拍照间隔仍看同一任务的请求日志，时间为 UTC，精确到秒。
+
+二、先在另一台服务器上启动接收端（以下方式任选一种）
+
+请选择可持久保存、运行账号有写权限的目录，并预留足够空间。接收服务使用 HTTP，无内置鉴权。仅在受控内网部署，入口端口只允许品高云服务的实际出口地址访问，勿向公网开放。下文以 TCP 8080 为例。
+
+方式 A  接收机为 Linux ARM64，已安装 Docker
+
+将本次 tar 包复制到接收机，在归档所在目录依次执行
+docker load -i cc_cm_tracking_monitor_service-real-v1.1.21-arm64.tar
+mkdir -p /srv/tracking-photos
+docker run -d --name photo-receiver --restart unless-stopped -p 8080:8080 -v /srv/tracking-photos:/data/photos -e PHOTO_PUSH_DIR=/data/photos --entrypoint python cc_cm_tracking_monitor_service:v1.1.21 -m uvicorn api.photo_receiver:app --host 0.0.0.0 --port 8080
+docker logs --tail 30 photo-receiver
+
+该命令只启动接收接口。照片实际保存在接收机 /srv/tracking-photos，容器内对应 /data/photos。更换宿主机目录时，修改挂载参数左侧并提前建好目录。若对外改用 18080 端口，可将映射改为 -p 18080:8080，品高云端口也填 18080。
+
+方式 B  接收机为 x86_64 或希望直接用 Python 启动
+
+取本版本源码中的 api/photo_receiver.py，单独复制到接收机的一个空目录。无需安装跟踪监视主服务。使用 Python 3.9 或更高版本，在该目录创建虚拟环境。以下为 Linux 命令
+python3 -m venv .venv
+.venv/bin/python -m pip install fastapi==0.115.8 uvicorn==0.34.0
+mkdir -p /srv/tracking-photos
+PHOTO_PUSH_DIR=/srv/tracking-photos .venv/bin/python -m uvicorn photo_receiver:app --host 0.0.0.0 --port 8080
+
+Windows PowerShell 可在文件所在目录执行
+python -m venv .venv
+.\.venv\Scripts\python.exe -m pip install fastapi==0.115.8 uvicorn==0.34.0
+$env:PHOTO_PUSH_DIR="D:/tracking/photos"
+.\.venv\Scripts\python.exe -m uvicorn photo_receiver:app --host 0.0.0.0 --port 8080
+
+Python 命令在前台运行，关闭终端会停服。长期运行时请将同一启动命令、工作目录和环境变量交由接收机的服务管理器托管。离线环境需预先准备对应平台的依赖包。
+
+启动后从允许访问的网络打开 http://<接收机IP>:8080/docs，确认能看到 PUT /api/v1/photos/{filename}。该接口使用 directory 查询参数，正文为 image/jpeg 原始数据。接口可访问后，还需按第四节实际核对照片是否写入。
+
+三、在品高云配置跟踪监视服务
+
+1. 导入 cc_cm_tracking_monitor_service-real-v1.1.21-arm64.tar，选择镜像 cc_cm_tracking_monitor_service:v1.1.21 或其在平台上的对应标签，运行节点选 Linux ARM64。保留原启动命令、媒体源、本地保存目录和持久化挂载。接收端启动命令只在另一台服务器执行。
+2. 在跟踪监视服务的容器环境变量中逐项添加下列四项。下面对应方式 A，请将尖括号占位符替换为实际值。
+PHOTO_PUSH_ENABLED=true
+PHOTO_PUSH_HOST=<品高云容器可达的接收机IP>
+PHOTO_PUSH_PORT=8080
+PHOTO_PUSH_DIR=/data/photos
+
+PHOTO_PUSH_HOST 只填 IP，不带协议、端口或路径。PHOTO_PUSH_PORT 填接收机对外开放的端口。PHOTO_PUSH_DIR 填接收进程看到的目录。方式 A 填 /data/photos，方式 B 的 Linux 示例填 /srv/tracking-photos，Windows 示例填 D:/tracking/photos。两端按同一值配置即可。接收端拒绝写到授权根目录之外。原本地 MEDIA_OUTPUT_DIR 保持不变。
+3. 确认品高云容器能访问接收机的 IP 和端口。保存配置并重新部署，确认新实例已使用新镜像和四项环境变量。若使用仓库的 docker-compose.pinggao.yml，请将其中旧 image 标签替换为本次镜像，参照 .env.pinggao.example 设置这四项并使配置生效。
+4. 暂停推送时将 PHOTO_PUSH_ENABLED 改为 false 并重新部署。此操作保留本地照片及已送达的副本。
+
+四、联调验收和异常处理
+
+1. 使用本地抓图模式，按 10 秒间隔连续拍摄至少 3 张。按任务编号和序号对照请求与结果日志，检查本地任务目录和接收机保存目录内是否有同名 JPG，抽查文件大小或 SHA-256 是否相同。接收端在指定目录直接保存同名文件，同名再次写入会替换原文件。
+2. 在测试环境短暂停止接收服务，确认新的本地照片仍能保存。恢复后再拍一张，核实新照片送达。失败时先检查地址、端口、目录、权限和磁盘空间。超时显示“结果未确认”，请到接收目录核对。
+3. 同时执行和排队的推送合计最多 8 项。队列满或传输失败时只保留本地原图，不自动补传。需要时从本地取回缺失照片。未开启推送时显示“远程推送未启用”，本地保存失败时跳过推送。
+4. 若由外部 HTTP 媒体服务负责拍照，跟踪监视容器无法确认其本地文件，显示“本地保存未确认，远程推送已跳过”。本次推送仅处理跟踪监视服务自身保存的新照片。

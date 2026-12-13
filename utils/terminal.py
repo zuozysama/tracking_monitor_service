@@ -219,6 +219,11 @@ def print_photo_request(task_id: str, count: int, interval_sec: int, requested_a
     _rich_print("info", "Media", msg, {}, timestamp=requested_at.strftime("%H:%M:%S"))
 
 
+def print_photo_result(task_id: str, count: int, local_status: str, push_status: str) -> None:
+    msg = f"task={task_id} 第{count}次拍照 本地保存{local_status}，远程推送{push_status}"
+    _rich_print("info", "Media", msg, {}, timestamp=datetime.now(timezone.utc).strftime("%H:%M:%S"))
+
+
 def print_dispatch_response(module: str, result: dict) -> None:
     """Print the HTTP response from an external module dispatch."""
     filtered = {k: v for k, v in result.items() if k != "data"}

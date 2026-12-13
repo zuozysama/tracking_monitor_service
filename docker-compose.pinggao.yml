@@ -42,6 +42,10 @@ services:
       MEDIA_FRONT_RTSP_URL: "${MEDIA_FRONT_RTSP_URL:-}"
       MEDIA_REAR_RTSP_URL: "${MEDIA_REAR_RTSP_URL:-}"
       MEDIA_RTSP_URL: "${MEDIA_RTSP_URL:-}"
+      PHOTO_PUSH_ENABLED: "${PHOTO_PUSH_ENABLED:-false}"
+      PHOTO_PUSH_HOST: "${PHOTO_PUSH_HOST:-}"
+      PHOTO_PUSH_PORT: "${PHOTO_PUSH_PORT:-8080}"
+      PHOTO_PUSH_DIR: "${PHOTO_PUSH_DIR:-/data/photos}"
       LJDDS_DOCKER_LIC: "1"
     volumes:
       - ./config:/app/config:ro
