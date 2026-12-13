@@ -1,7 +1,7 @@
 from datetime import datetime
 from typing import Any, Dict, List, Literal, Optional, Union
 
-from pydantic import BaseModel, ConfigDict, Field, model_validator
+from pydantic import BaseModel, ConfigDict, Field, PrivateAttr, model_validator
 
 from domain.enums import FinishReason, TaskStatus, TaskType
 
@@ -546,6 +546,8 @@ class TaskContext(CompatModel):
     optronic_init_pointing_sent: bool = False
     last_optronic_post_time: Optional[datetime] = None
     last_photo_time: Optional[datetime] = None
+    _last_photo_start_monotonic: Optional[float] = PrivateAttr(default=None)
+    _media_photo_count: int = PrivateAttr(default=0)
     last_video_time: Optional[datetime] = None
     last_sonar_poll_time: Optional[datetime] = None
 

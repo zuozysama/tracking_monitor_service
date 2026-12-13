@@ -2,6 +2,7 @@ import json
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from threading import RLock
+from time import monotonic
 from typing import Optional, Union
 
 from adapters.dds import get_dds_adapter
@@ -52,7 +53,10 @@ from utils.config_utils import (
     get_tracking_arrival_tolerance_m,
 )
 from utils.geo_utils import haversine_distance_m
-from utils.terminal import info, success, warning as log_warning, print_publish_dds, print_dispatch_to, print_dispatch_response, print_rule
+from utils.terminal import (
+    info, success, warning as log_warning, print_publish_dds, print_dispatch_to,
+    print_dispatch_response, print_photo_request, print_rule,
+)
 from utils.time_utils import utc_now
 from services.completion_report_repeater import completion_report_repeater
 
@@ -886,14 +890,19 @@ class CollaborationService:
                 return
 
         if media.photo_enabled:
-            elapsed = _seconds_since(task.last_photo_time)
+            # Monotonic timestamps are process-local. Restored tasks only have UTC.
+            last_start = task._last_photo_start_monotonic
+            elapsed = _seconds_since(task.last_photo_time) if last_start is None else monotonic() - last_start
             if elapsed is None or elapsed >= media.photo_interval_sec:
                 photo_task = task.model_copy(deep=True) if channel_id else task
+                task._last_photo_start_monotonic = monotonic()
+                task.last_photo_time = utc_now()
+                task._media_photo_count += 1
+                print_photo_request(task.task_id, task._media_photo_count, media.photo_interval_sec, task.last_photo_time)
                 if channel_id:
                     photo_result = media_client.capture_photo(task.task_id, channel_id=channel_id)
                 else:
                     photo_result = media_client.capture_photo(task.task_id)
-                task.last_photo_time = utc_now()
                 photo_payload = self._build_stream_media_payload(
                     task=photo_task,
                     media=media,
@@ -902,15 +911,6 @@ class CollaborationService:
                     media_type=1,
                 )
                 self._publish_dds(STREAM_MEDIA_PARAM_TOPIC, photo_payload)
-                _photo_count = getattr(task, "_media_photo_count", 0) + 1
-                task._media_photo_count = _photo_count
-                if _photo_count <= 2:
-                    info("Media", f"task={task.task_id} 拍照完成",
-                         file=photo_payload.get("file_name", "-"),
-                         size_kb=photo_payload.get("file_size_kb", 0))
-                elif _photo_count % 10 == 0:
-                    info("Media", f"task={task.task_id} 拍照第{_photo_count}次",
-                         interval=f"{media.photo_interval_sec}s")
 
         if media.video_enabled and channel_id:
             # The callback publishes using the task/target associated with this segment.
