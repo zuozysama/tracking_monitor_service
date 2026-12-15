@@ -167,6 +167,30 @@ class MediaClient:
                 if process.stdin is not None:
                     process.stdin.close()
 
+    def _write_media(self, cmd: list[str], output: Path, timeout_sec: int,
+                     stop_event: Optional[Event] = None) -> tuple[bool, str]:
+        # Keep the suffix for FFmpeg format detection. Publish only closed files.
+        pending = output.with_name(f".{uuid4().hex}.part{output.suffix}")
+        cmd.append(str(pending))
+        try:
+            if stop_event is None:
+                ok, err = self._run_ffmpeg(cmd, timeout_sec=timeout_sec)
+            else:
+                ok, err = self._run_segment(cmd, stop_event, timeout_sec)
+            if not ok:
+                return False, err
+            if not pending.stat().st_size:
+                return False, "empty_media_file"
+            pending.replace(output)
+            return True, ""
+        except OSError:
+            return False, "storage_unavailable"
+        finally:
+            try:
+                pending.unlink(missing_ok=True)
+            except OSError:
+                pass  # A leftover hidden file is never included in a download.
+
     def capture_photo(self, task_id: str, target_width: Optional[int] = None, target_height: Optional[int] = None, *, channel_id: Optional[str] = None) -> dict:
         if self._mode() == "http":
             cfg = self._cfg()
@@ -218,8 +242,8 @@ class MediaClient:
         except (OSError, ValueError):
             return {"success": False, "saved_local": False, "reason": "storage_unavailable", "channel_id": channel_id or ""}
         ffmpeg_bin = os.getenv("FFMPEG_BIN", "ffmpeg")
-        cmd = [ffmpeg_bin, "-y", *self._stream_input_args(stream_url), "-i", stream_url, *self._build_scale_filter(target_width, target_height), "-frames:v", "1", str(out_file)]
-        ok, err = self._run_ffmpeg(cmd, timeout_sec=20)
+        cmd = [ffmpeg_bin, "-y", *self._stream_input_args(stream_url), "-i", stream_url, *self._build_scale_filter(target_width, target_height), "-frames:v", "1"]
+        ok, err = self._write_media(cmd, out_file, timeout_sec=20)
         err = redact_stream_text(err)
 
         collaboration_store.append_photo_log(
@@ -333,11 +357,7 @@ class MediaClient:
             cmd.extend(["-c:a", "aac"])
         else:
             cmd.append("-an")
-        cmd.append(str(out_file))
-        if stop_event is None:
-            ok, err = self._run_ffmpeg(cmd, timeout_sec=max(30, int(duration_sec) + 15))
-        else:
-            ok, err = self._run_segment(cmd, stop_event, max(30, int(duration_sec) + 15))
+        ok, err = self._write_media(cmd, out_file, max(30, int(duration_sec) + 15), stop_event)
         err = redact_stream_text(err)
 
         collaboration_store.append_video_log(

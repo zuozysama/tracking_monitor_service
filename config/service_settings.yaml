@@ -75,6 +75,7 @@ external_services:
     front_rtsp_url: ""
     rear_rtsp_url: ""
     output_dir: "artifacts/media"
+    download_max_concurrent: 3
 
   planning:
     mode: mock

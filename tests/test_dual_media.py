@@ -3,10 +3,14 @@ import subprocess
 import sys
 import tempfile
 import unittest
+from datetime import datetime, timedelta, timezone
+from io import StringIO
 from pathlib import Path
 from threading import Event, Timer
 from types import SimpleNamespace
 from unittest.mock import Mock, patch
+
+from rich.console import Console
 
 from clients.media_client import MediaClient
 from clients.media_recording import DualVideoRecorder
@@ -55,7 +59,7 @@ class DualMediaTests(unittest.TestCase):
             cfg=load_settings()
         self.assertIsInstance(cfg.external_services.media,ExternalServiceEndpointConfig)
         self.assertEqual(cfg.external_services.media.rtsp_url,'rtsp://legacy-config')
-        self.assertEqual(set(type(cfg.external_services.media).model_fields),{'mode','base_url','timeout_sec','rtsp_url','front_rtsp_url','rear_rtsp_url','output_dir'})
+        self.assertEqual(set(type(cfg.external_services.media).model_fields),{'mode','base_url','timeout_sec','rtsp_url','front_rtsp_url','rear_rtsp_url','output_dir','download_max_concurrent'})
         self.assertNotIn('selected_media_channel_id',TaskContext.model_fields)
 
     def test_photo_uses_selected_url_and_returns_actual_channel(self):
@@ -144,6 +148,44 @@ class DualMediaTests(unittest.TestCase):
             self.assertEqual(payload['target_batch_no'],301)
             self.assertEqual(payload['enable_evidence'],0)
             self.assertEqual(payload['media_event_type'],1)
+
+    def test_photo_interval_and_log_use_request_start(self):
+        service = CollaborationService()
+        task = self.task()
+        task.stream_media_param.photo_interval_sec = 10
+        start = datetime(2026, 1, 1, 12, 30, 0, 450000, tzinfo=timezone.utc)
+        output = StringIO()
+        clock = 0.0
+        requests = []
+
+        def capture(task_id):
+            nonlocal clock
+            requests.append(clock)
+            self.assertEqual(output.getvalue().count("拍照请求已发起"), len(requests))
+            clock += 2.2
+            return {"success": True}
+
+        with (
+            patch("services.collaboration_service.media_client") as media,
+            patch("services.collaboration_service.utc_now", side_effect=lambda: start + timedelta(seconds=clock)),
+            patch("services.collaboration_service.monotonic", side_effect=lambda: clock),
+            patch("utils.terminal.console", Console(file=output, width=160)),
+            patch.object(service, "_publish_dds"),
+        ):
+            media.dual_stream_enabled.return_value = False
+            media.capture_photo.side_effect = capture
+            for clock in (0.0, 9.99, 10.0, 19.99, 20.0):
+                service._trigger_media_if_needed(task)
+
+        self.assertEqual(requests, [0.0, 10.0, 20.0])
+        self.assertEqual(task.last_photo_time, start + timedelta(seconds=20))
+        lines = output.getvalue().splitlines()
+        self.assertEqual(len(lines), 6)
+        for count, line in enumerate(lines[::2], 1):
+            self.assertEqual(line.split()[0], f"12:30:{(count - 1) * 10:02d}")
+            self.assertIn(task.task_id, line)
+            self.assertIn(f"第{count}次拍照请求", line)
+            self.assertIn(f"task={task.task_id} 第{count}次拍照 本地保存未确认", lines[2 * count - 1])
 
     def test_video_result_uses_segment_target_snapshot_after_live_target_changes(self):
         service=CollaborationService();task=self.task()

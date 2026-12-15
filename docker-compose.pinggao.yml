@@ -2,7 +2,7 @@ version: "3.9"
 
 services:
   cc_cm_tracking_monitor_service:
-    image: cc_cm_tracking_monitor_service:real-v6
+    image: cc_cm_tracking_monitor_service:v1.1.23
     container_name: cc_cm_tracking_monitor_service
     restart: unless-stopped
     ports:
@@ -39,6 +39,7 @@ services:
 
       FFMPEG_BIN: "ffmpeg"
       MEDIA_OUTPUT_DIR: "/app/media"
+      EO_MEDIA_DOWNLOAD_MAX_CONCURRENT: "${EO_MEDIA_DOWNLOAD_MAX_CONCURRENT:-3}"
       MEDIA_FRONT_RTSP_URL: "${MEDIA_FRONT_RTSP_URL:-}"
       MEDIA_REAR_RTSP_URL: "${MEDIA_REAR_RTSP_URL:-}"
       MEDIA_RTSP_URL: "${MEDIA_RTSP_URL:-}"

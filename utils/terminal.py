@@ -214,6 +214,16 @@ def print_dispatch_to(module: str, summary: dict) -> None:
     _rich_print("info", "Dispatch", msg, {})
 
 
+def print_photo_request(task_id: str, count: int, interval_sec: int, requested_at: datetime) -> None:
+    msg = f"task={task_id} 第{count}次拍照请求已发起 设定间隔={interval_sec}s"
+    _rich_print("info", "Media", msg, {}, timestamp=requested_at.strftime("%H:%M:%S"))
+
+
+def print_photo_result(task_id: str, count: int, local_status: str) -> None:
+    msg = f"task={task_id} 第{count}次拍照 本地保存{local_status}"
+    _rich_print("info", "Media", msg, {}, timestamp=datetime.now(timezone.utc).strftime("%H:%M:%S"))
+
+
 def print_dispatch_response(module: str, result: dict) -> None:
     """Print the HTTP response from an external module dispatch."""
     filtered = {k: v for k, v in result.items() if k != "data"}
@@ -300,9 +310,11 @@ def _timestamp() -> str:
     return datetime.now(timezone.utc).strftime("%H:%M:%S.%f")[:-3]
 
 
-def _rich_print(level: str, label: str, msg: str, extra: dict[str, Any]) -> None:
+def _rich_print(
+    level: str, label: str, msg: str, extra: dict[str, Any], *, timestamp: Optional[str] = None
+) -> None:
     styled_label = Text(f"[{label}]", style=_STYLES.get(level, "bold"))
-    ts = Text(f"{_timestamp()}", style="dim")
+    ts = Text(timestamp or _timestamp(), style="dim")
     parts = [ts, " ", styled_label]
     if msg:
         parts.append(Text(f" {msg}", style="white"))
