@@ -501,6 +501,30 @@ class TopicCodecDecodeTestCase(unittest.TestCase):
         self.assertEqual(decoded["rectangle_point1_longitude_raw"], 0)
         self.assertEqual(decoded["reserved30_hex"], "00 00 00 00 00 00 00 00")
 
+    def test_only_photoelectric_request_uses_last_four_batch_digits_as_uint32(self):
+        cases = (
+            (10010014, 14, "00 00 00 0E"),
+            (10010150, 150, "00 00 00 96"),
+            (301, 301, "00 00 01 2D"),
+            (10010000, 0, "00 00 00 00"),
+            (12349999, 9999, "00 00 27 0F"),
+            (10014, 14, "00 00 00 0E"),
+        )
+        for batch_no, expected, expected_hex in cases:
+            for status in (1, 2):
+                with self.subTest(batch_no=batch_no, status=status):
+                    payload = {"target_batch_no": batch_no, "task_status": status}
+                    body = encode_topic_payload(ELECTRO_OPTICAL_LINKAGE_CMD_TOPIC, payload)
+                    self.assertEqual(len(body), 84)
+                    self.assertEqual(body[72:76], bytes.fromhex(expected_hex))
+                    decoded = decode_topic_payload(ELECTRO_OPTICAL_LINKAGE_CMD_TOPIC, body)
+                    self.assertEqual(decoded["target_batch_no"], expected)
+                    self.assertEqual(decoded["task_status"], status)
+                    self.assertEqual(payload["target_batch_no"], batch_no)
+
+        media = encode_topic_payload(STREAM_MEDIA_PARAM_TOPIC, {"target_batch_no": 10010014})
+        self.assertEqual(decode_topic_payload(STREAM_MEDIA_PARAM_TOPIC, media)["target_batch_no"], 10010014)
+
     def test_encode_stream_media_21_plus_869(self):
         body = encode_topic_payload(
             STREAM_MEDIA_PARAM_TOPIC,

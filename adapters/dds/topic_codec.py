@@ -1201,7 +1201,7 @@ def encode_topic_payload(topic: str, payload: dict) -> bytes:
             _i32(payload.get("rectangle_point4_longitude_raw", 0)),
             _i32(payload.get("rectangle_point4_latitude_raw", 0)),
             _u8(payload.get("reserved28", 0)),
-            _u32(payload.get("target_batch_no", 0)),
+            _u32(payload.get("target_batch_no", 0)) % 10_000,  # Omit the four-digit station prefix.
             b"\x00" * 8,
         )
         return header + business
