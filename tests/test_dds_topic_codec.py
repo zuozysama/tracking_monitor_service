@@ -501,6 +501,19 @@ class TopicCodecDecodeTestCase(unittest.TestCase):
         self.assertEqual(decoded["rectangle_point1_longitude_raw"], 0)
         self.assertEqual(decoded["reserved30_hex"], "00 00 00 00 00 00 00 00")
 
+    def test_only_photoelectric_request_uses_last_four_batch_digits_as_uint32(self):
+        for batch_no, expected in ((10010014, 14), (10010000, 0), (12349999, 9999), (10014, 14), (301, 301)):
+            for status in (1, 2):
+                with self.subTest(batch_no=batch_no, status=status):
+                    payload = {"target_batch_no": batch_no, "task_status": status}
+                    body = encode_topic_payload(ELECTRO_OPTICAL_LINKAGE_CMD_TOPIC, payload)
+                    self.assertEqual(len(body), 84)
+                    self.assertEqual(body[72:76], expected.to_bytes(4, "big"))
+                    self.assertEqual(payload["target_batch_no"], batch_no)
+
+        media = encode_topic_payload(STREAM_MEDIA_PARAM_TOPIC, {"target_batch_no": 10010014})
+        self.assertEqual(decode_topic_payload(STREAM_MEDIA_PARAM_TOPIC, media)["target_batch_no"], 10010014)
+
     def test_encode_stream_media_21_plus_869(self):
         body = encode_topic_payload(
             STREAM_MEDIA_PARAM_TOPIC,
