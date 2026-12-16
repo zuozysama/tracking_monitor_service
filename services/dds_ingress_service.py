@@ -1,5 +1,8 @@
 from __future__ import annotations
 
+from threading import Lock
+from time import monotonic
+
 from adapters.dds.base import DdsAdapter
 from domain.dds_contract import OWNSHIP_NAVIGATION_TOPIC, TARGET_PERCEPTION_TOPIC
 from domain.models import OwnShipState, TargetState
@@ -14,11 +17,19 @@ from utils.time_utils import utc_now
 
 _FOCUS_PLATFORM_ID = get_dds_focus_platform_id()
 
-# Throttle counters: only print situation every N updates to avoid scroll flood.
-_OWNship_PRINT_INTERVAL = 20
-_TARGET_PRINT_INTERVAL = 10
-_ownship_counter = 0
-_target_counter = 0
+_situation_log_lock = Lock()
+_last_situation_log: dict[str, float] = {}
+
+
+def _situation_log_due(source: str) -> bool:
+    # Only reserve the log slot under the lock, never block ingestion on printing.
+    with _situation_log_lock:
+        now = monotonic()
+        last = _last_situation_log.get(source)
+        if last is not None and now - last < 10.0:
+            return False
+        _last_situation_log[source] = now
+        return True
 
 
 def _safe_int(value, default: int = 0) -> int:
@@ -29,7 +40,6 @@ def _safe_int(value, default: int = 0) -> int:
 
 
 def _on_ownship_message(data: dict) -> None:
-    global _ownship_counter
     try:
         platform_id = _safe_int(data.get("platform_id", 0), 0)
         if platform_id != _FOCUS_PLATFORM_ID:
@@ -47,9 +57,7 @@ def _on_ownship_message(data: dict) -> None:
         )
         situation_store.update_ownship(model)
 
-        _ownship_counter += 1
-        if _ownship_counter >= _OWNship_PRINT_INTERVAL:
-            _ownship_counter = 0
+        if _situation_log_due("ownship"):
             print_ownship_situation(model)
     except Exception:
         return
@@ -109,14 +117,10 @@ def _on_target_perception_message(data: dict) -> None:
     # always upsert incoming targets and prune stale unseen targets by timeout.
     result = situation_store.update_targets(models, revision=revision, source_id=source_id)
 
-    global _target_counter
-    if result.accepted and models:
-        _target_counter += 1
-        if _target_counter >= _TARGET_PRINT_INTERVAL:
-            _target_counter = 0
-            snapshot = situation_store.get_situation_snapshot()
-            all_targets = snapshot.get("targets", [])
-            print_targets_situation(len(all_targets), all_targets)
+    if result.accepted and models and _situation_log_due("targets"):
+        snapshot = situation_store.get_situation_snapshot()
+        all_targets = snapshot.get("targets", [])
+        print_targets_situation(len(all_targets), all_targets)
 
 
 def register_default_subscriptions(dds_adapter: DdsAdapter) -> None:

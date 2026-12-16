@@ -79,6 +79,10 @@ class CollaborationService:
     _AUTONOMY_RETRY_MAX_ATTEMPTS = 5
     _AUTONOMY_STOP_MAX_HEADING_AGE_SEC = 5.0
 
+    def __init__(self) -> None:
+        self._progress_log_lock = RLock()
+        self._last_progress_log: dict[str, float] = {}
+
     @staticmethod
     def _is_tracking_task_type(task_type: TaskType) -> bool:
         return task_type in {TaskType.ESCORT, TaskType.INTERCEPT, TaskType.EXPEL}
@@ -963,6 +967,26 @@ class CollaborationService:
 
         task_store.update_task(task)
 
+    def _log_tracking_progress(self, task: TaskContext, ownship: OwnShipState) -> None:
+        with self._progress_log_lock:
+            now = monotonic()
+            last = self._last_progress_log.get(task.task_id)
+            if last is not None and now - last < 5.0:
+                return
+            self._last_progress_log[task.task_id] = now
+
+        # Display only. Never run the stateful arrival check just to print a distance.
+        try:
+            point = task.recommended_point
+            distance = "N/A" if point is None else f"{haversine_distance_m(ownship, point):.2f}"
+            enabled = task.linkage_param is not None and task.linkage_param.enable_optical
+            info("TrackingProgress",
+                 f"task_id={task.task_id} distance_to_tracking_point_m={distance} "
+                 f"optical_enabled={enabled} optical_open_requested={task.optronic_open_confirmed}")
+        except (OSError, ValueError):
+            # Terminal or formatting failures must not interrupt media handling.
+            return
+
     def handle_tracking_collaboration(self, task: TaskContext, ownship: OwnShipState) -> None:
         self._try_auto_request_manual_selection(task)
         self._update_manual_selection_timeout(task)
@@ -984,13 +1008,16 @@ class CollaborationService:
             return
 
         if task.linkage_param is None or not task.linkage_param.enable_optical:
+            self._log_tracking_progress(task, ownship)
             return
 
         arrived = self._check_arrival(task, ownship)
         if not arrived:
+            self._log_tracking_progress(task, ownship)
             return
 
         self._dispatch_optical_linkage_if_changed(task, task_status=1)
+        self._log_tracking_progress(task, ownship)
         self._trigger_media_if_needed(task, ownship)
 
     def handle_patrol_collaboration(self, task: TaskContext) -> None:
@@ -1061,6 +1088,8 @@ class CollaborationService:
         print_dispatch_response("自主模块(零航速)", result)
 
     def on_task_finished(self, task: TaskContext) -> None:
+        with self._progress_log_lock:
+            self._last_progress_log.pop(task.task_id, None)
         # Publish the terminal status before cleanup, using the existing phase guard.
         self.report_stage_if_changed(task)
         dual_video_recorder.stop_task(task.task_id)
