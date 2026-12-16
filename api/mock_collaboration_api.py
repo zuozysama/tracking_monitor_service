@@ -77,9 +77,7 @@ def get_dds_publish_logs():
 @router.get("/dds/subscribe-logs")
 def get_dds_subscribe_logs(topic: Optional[str] = None, limit: int = 100):
     limit = max(1, min(limit, 1000))
-    items = collaboration_store.get_dds_subscribe_logs()
-    if topic:
-        items = [x for x in items if x.get("topic") == topic]
+    items = collaboration_store.get_dds_subscribe_logs(topic)
     return ok({"items": items[-limit:]})
 
 
@@ -87,7 +85,7 @@ def get_dds_subscribe_logs(topic: Optional[str] = None, limit: int = 100):
 def get_dds_debug_status():
     adapter = get_dds_adapter()
     publish_logs = collaboration_store.get_dds_publish_logs()
-    subscribe_logs = collaboration_store.get_dds_subscribe_logs()
+    subscribe_log_count, latest_subscribe_sample = collaboration_store.get_dds_subscribe_log_stats()
     recent_errors = [
         x
         for x in publish_logs
@@ -111,9 +109,9 @@ def get_dds_debug_status():
             },
             "log_stats": {
                 "publish_log_count": len(publish_logs),
-                "subscribe_log_count": len(subscribe_logs),
+                "subscribe_log_count": subscribe_log_count,
             },
-            "latest_subscribe_sample": subscribe_logs[-1] if subscribe_logs else None,
+            "latest_subscribe_sample": latest_subscribe_sample,
             "recent_errors": recent_errors,
             "hints": [
                 "If subscribe_log_count is 0, check publisher topic/type/domain/qos compatibility.",

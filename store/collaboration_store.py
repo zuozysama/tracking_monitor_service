@@ -1,7 +1,13 @@
+from collections import deque
 from datetime import datetime
-from typing import Dict, List
+from threading import Lock
+from typing import Dict, List, Optional
 
+from domain.dds_contract import OWNSHIP_NAVIGATION_TOPIC, TARGET_PERCEPTION_TOPIC
 from domain.models import OpticalLinkageCommand, OptronicStatus, SonarMatchStatus
+
+
+_DDS_SUBSCRIBE_LOG_LIMIT = 1000
 
 
 class CollaborationStore:
@@ -21,7 +27,14 @@ class CollaborationStore:
         self._manual_selection_feedbacks: List[dict] = []
         self._manual_switch_feedbacks: List[dict] = []
         self._dds_publish_logs: List[dict] = []
-        self._dds_subscribe_logs: List[dict] = []
+        self._dds_subscribe_lock = Lock()
+        self._dds_subscribe_log_count = 0
+        self._dds_subscribe_logs = deque(maxlen=_DDS_SUBSCRIBE_LOG_LIMIT)
+        # Keep the same records by topic so busy topics cannot evict quieter ones.
+        self._dds_subscribe_logs_by_topic = {
+            topic: deque(maxlen=_DDS_SUBSCRIBE_LOG_LIMIT)
+            for topic in {OWNSHIP_NAVIGATION_TOPIC, TARGET_PERCEPTION_TOPIC}
+        }
 
     def get_optronic_status(self, task_id: str) -> OptronicStatus:
         if task_id not in self._optronic_status_by_task:
@@ -126,10 +139,26 @@ class CollaborationStore:
         return self._dds_publish_logs
 
     def append_dds_subscribe_log(self, item: dict) -> None:
-        self._dds_subscribe_logs.append(item)
+        topic = item.get("topic")
+        with self._dds_subscribe_lock:
+            self._dds_subscribe_logs.append(item)
+            if isinstance(topic, str) and topic in self._dds_subscribe_logs_by_topic:
+                self._dds_subscribe_logs_by_topic[topic].append(item)
+            self._dds_subscribe_log_count += 1
 
-    def get_dds_subscribe_logs(self) -> List[dict]:
-        return self._dds_subscribe_logs
+    def get_dds_subscribe_logs(self, topic: Optional[str] = None) -> List[dict]:
+        with self._dds_subscribe_lock:
+            if topic and topic in self._dds_subscribe_logs_by_topic:
+                return list(self._dds_subscribe_logs_by_topic[topic])
+            items = list(self._dds_subscribe_logs)
+        if topic:
+            return [item for item in items if item.get("topic") == topic]
+        return items
+
+    def get_dds_subscribe_log_stats(self) -> tuple[int, Optional[dict]]:
+        with self._dds_subscribe_lock:
+            latest = self._dds_subscribe_logs[-1] if self._dds_subscribe_logs else None
+            return self._dds_subscribe_log_count, latest
 
     def reset(self) -> None:
         self._optronic_status_by_task.clear()
@@ -147,7 +176,11 @@ class CollaborationStore:
         self._manual_selection_feedbacks.clear()
         self._manual_switch_feedbacks.clear()
         self._dds_publish_logs.clear()
-        self._dds_subscribe_logs.clear()
+        with self._dds_subscribe_lock:
+            self._dds_subscribe_logs.clear()
+            for logs in self._dds_subscribe_logs_by_topic.values():
+                logs.clear()
+            self._dds_subscribe_log_count = 0
 
 
 collaboration_store = CollaborationStore()
