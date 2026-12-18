@@ -244,6 +244,10 @@ class TaskService:
         if not task.end_condition.manual_terminate_allowed:
             raise TaskConflictError("manual termination is not allowed for this task")
 
+        should_stop_autonomy = (
+            task.status in {TaskStatus.RUNNING, TaskStatus.WAITING_TARGET}
+            and self._is_tracking_task_type(task.task_type)
+        )
         if reason:
             reason_text = reason.strip()
             if reason_text:
@@ -262,6 +266,8 @@ class TaskService:
         print_rule(style="yellow")
         info("TaskCmd", f"task={task.task_id} 终止", reason=reason or "-")
 
+        if should_stop_autonomy:
+            collaboration_service.dispatch_autonomy_stop(task)
         collaboration_service.on_task_finished(task)
         return task
 

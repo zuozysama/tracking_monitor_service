@@ -1,0 +1,29 @@
+v1.1.26 更新日志
+日期 2026-12-18
+
+一、手动终止跟踪任务时下发零速保向
+
+手动调用 POST /api/v1/tasks/terminate 结束正在执行或等待目标的跟踪任务时，服务先把任务标记为 manual_terminated，再向自主航行下发一次零速保向，随后发布任务结束状态并收尾取证和光电。适用任务类型包括伴航、拦截和驱离。
+
+零速保向复用超时和出区结束时的下发逻辑。通过 POST /api/v1/set_plan 提交，使用原跟踪任务 ID，task_status=1，task_mode=7，params.speed=0，params.heading 取本船最新有效航向，保留两位小数。
+
+二、航向校验和下发结果
+
+- 本船航向缺失，或航向时间与当前时间相差超过 5 秒时，任务仍按手动终止结束，[NavStop] 记录未下发的原因。
+- 请求下发后，[NavStop] 记录航行规划接受或下发失败，[DispatchRsp] 打印 HTTP 响应或调用异常。航行规划返回拒绝、调用异常或超时时，跟踪任务仍为手动终止。实际船速以本船回传态势为准。
+
+三、终端示例
+
+本地模拟手动终止和接受指令的日志（示例）
+01:53:46.997   [TaskCmd]  task=replay-261029-5e6926 终止   reason= JSON 请求台手动终止
+01:53:46.998   [NavStop]  开始请求零航速   task_id= replay-261029-5e6926   finish_reason= manual_terminated   task_mode= 7   heading= 2.2   speed= 0
+01:53:46.999   [NavStop]  零航速指令已接受   task_id= replay-261029-5e6926   finish_reason= manual_terminated   task_mode= 7   heading= 2.2   speed= 0
+01:53:47.000   [DispatchRsp]  自主模块(零航速) 响应 {accepted=True}
+
+航行规划拒绝的模拟示例。此处 HTTP 返回 200，业务返回 code=400。
+[NavStop] 零航速指令下发失败
+[DispatchRsp] 自主模块(零航速) 响应 {accepted=False, status_code=200, response_body={code=400, message=rejected}, ...}
+
+请求超时的模拟示例
+[NavStop] 零航速指令下发失败
+[DispatchRsp] 自主模块(零航速) 响应 {accepted=False, error=Read timed out, ...}
