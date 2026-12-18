@@ -3,6 +3,10 @@ from contextlib import ExitStack
 from datetime import timedelta
 from unittest.mock import patch
 
+from fastapi import FastAPI
+from fastapi.testclient import TestClient
+
+from api.task_api import router as task_router
 from config.settings import settings
 from domain.enums import FinishReason, TaskStatus, TaskType
 from domain.models import (
@@ -252,7 +256,7 @@ class AutonomyStopTestCase(unittest.TestCase):
             {"heading": 47.90, "speed": 0},
         )
 
-    def test_replacement_and_manual_termination_do_not_dispatch_zero_speed(self):
+    def test_replacement_does_not_dispatch_zero_speed(self):
         self._set_ownship()
         replaced = self._expired_task()
         active = task_service.create_task(CreateTaskRequest(
@@ -261,9 +265,51 @@ class AutonomyStopTestCase(unittest.TestCase):
             target_info=TargetInfo(target_batch_no=1),
         ))
         task_service.tick_task(replaced.task_id)
-        task_service.terminate_task(active.task_id)
         self.assertEqual(replaced.status, TaskStatus.TERMINATED)
-        self.assertEqual(active.status, TaskStatus.TERMINATED)
+        self.assertEqual(active.status, TaskStatus.RUNNING)
+        self.assertEqual(collaboration_store.get_autonomy_tracking_logs(), [])
+
+    def test_manual_termination_api_dispatches_zero_speed_once(self):
+        self._set_ownship()
+        task = _base_task("manual-stop", TaskType.ESCORT)
+        task_store.create_task(task)
+        app = FastAPI()
+        app.include_router(task_router, prefix="/api/v1")
+
+        with (
+            TestClient(app) as client,
+            patch.object(self.autonomy, "mode", "http"),
+            patch.object(self.autonomy, "base_url", "http://autonomy.invalid"),
+            patch("clients.autonomy_client.requests.post") as post,
+        ):
+            post.return_value.status_code = 200
+            post.return_value.json.return_value = {"code": 200}
+            response = client.post("/api/v1/tasks/terminate", json={"task_id": task.task_id})
+            retry = client.post("/api/v1/tasks/terminate", json={"task_id": task.task_id})
+
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response.json()["data"]["finish_reason"], "manual_terminated")
+        self.assertEqual(retry.status_code, 404)
+        post.assert_called_once_with(
+            "http://autonomy.invalid/api/v1/set_plan",
+            json={
+                "task_id": task.task_id,
+                "task_status": 1,
+                "task_mode": 7,
+                "params": {"heading": 123.46, "speed": 0},
+            },
+            timeout=self.autonomy.timeout_sec,
+        )
+
+    def test_manual_termination_with_stale_heading_finishes_without_stop(self):
+        self._set_ownship(age_sec=30)
+        task = _base_task("stale-heading", TaskType.ESCORT)
+        task_store.create_task(task)
+
+        task_service.terminate_current_task(task.task_id)
+
+        self.assertEqual(task.status, TaskStatus.TERMINATED)
+        self.assertEqual(task.finish_reason, FinishReason.MANUAL_TERMINATED)
         self.assertEqual(collaboration_store.get_autonomy_tracking_logs(), [])
 
     def test_missing_or_stale_heading_keeps_task_completed_without_dispatch(self):
